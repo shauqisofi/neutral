@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neutral Connection Monitoring Dashboard</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
+      --green: #22c55e; --yellow: #eab308; --red: #ef4444; --accent: #38bdf8; --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 14px; }
+    .container { max-width: 1240px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+    .badges { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .badge { padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: var(--card); border: 1px solid var(--border); }
+    .status-NORMAL { background: rgba(34, 197, 94, 0.18); color: #4ade80; border-color: var(--green); }
+    .status-WARNING { background: rgba(234, 179, 8, 0.18); color: #facc15; border-color: var(--yellow); }
+    .status-CRITICAL { background: rgba(239, 68, 68, 0.22); color: #f87171; border-color: var(--red); }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .label { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .val { font-size: 1.65rem; font-weight: 700; margin-top: 6px; }
+    .reason { font-size: 0.82rem; color: var(--muted); margin-top: 6px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    select, input, button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 0.86rem; }
+    button { background: var(--accent); color: #0f172a; font-weight: 700; cursor: pointer; border: none; }
+    button.secondary { background: #334155; color: var(--text); border: 1px solid #475569; }
+    .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }
+    .chart-box { position: relative; height: 250px; width: 100%; }
+    .summary-bar { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.86rem; color: var(--muted); margin-bottom: 14px; padding: 10px 12px; background: rgba(15, 23, 42, 0.55); border-radius: 8px; }
+    .summary-bar strong { color: var(--text); }
+    .table-wrap { overflow-x: auto; max-height: 340px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    th { color: var(--muted); position: sticky; top: 0; background: var(--card); }
+
+    @media (max-width: 768px) {
+      body { padding: 10px; }
+      .charts { grid-template-columns: 1fr; }
+      .chart-box { height: 220px; }
+    }
+
+    /* Popup Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72);
+      display: none; align-items: center; justify-content: center; z-index: 9999; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 460px; background: #1e293b; border: 2px solid var(--red);
+      border-radius: 14px; padding: 20px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    .modal-box.warn { border-color: var(--yellow); }
+    .modal-box.settings { border-color: var(--accent); }
+    .modal-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 10px; font-size: 1.12rem; }
+    .modal-meta { font-size: 0.9rem; color: #cbd5e1; line-height: 1.55; margin-bottom: 16px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+    .field-label { display: block; margin-bottom: 12px; font-size: 0.86rem; color: #e2e8f0; }
+    .field-input { width: 100%; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Neutral Connection Monitoring &amp; Early Warning Dashboard</h1>
+        <div class="sub">Realtime Telemetry (MQTT) &amp; Historical Log Analysis (Google Sheets)</div>
+      </div>
+      <div class="badges">
+        <button id="btnAlertSettings" class="secondary" type="button">Alert Settings</button>
+        <button id="btnNotifPerm" class="secondary" type="button">Notifications: Checking...</button>
+        <span id="mqttBadge" class="badge">MQTT: Connecting...</span>
+        <span id="nodeBadge" class="badge">NodeMCU: Unknown</span>
+        <span id="systemBadge" class="badge status-NORMAL">STATE: NORMAL</span>
+      </div>
+    </header>
+
+    <div class="grid-4">
+      <div class="card">
+        <div class="label">Current (ADL200)</div>
+        <div id="liveCurrent" class="val">-- A</div>
+        <div class="reason">Realtime via MQTT</div>
+      </div>
+      <div class="card">
+        <div class="label">Voltage (ADL200)</div>
+        <div id="liveVoltage" class="val">-- V</div>
+        <div class="reason">Realtime via MQTT</div>
+      </div>
+      <div class="card">
+        <div class="label">Temperature (MCP9700E)</div>
+        <div id="liveTemp" class="val">-- &deg;C</div>
+        <div class="reason">Realtime via MQTT</div>
+      </div>
+      <div class="card">
+        <div class="label">Decision Reason</div>
+        <div id="liveReason" class="val" style="font-size:1.08rem; margin-top:10px;">Waiting for data...</div>
+        <div id="lastUpdate" class="reason">Last packet: -</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="controls">
+        <label>
+          Record Limit:
+          <select id="limitSelect">
+            <option value="50">Last 50 records</option>
+            <option value="200" selected>Last 200 records</option>
+            <option value="1000">Last 1000 records</option>
+          </select>
+        </label>
+        <label>
+          Status Filter:
+          <select id="statusFilter">
+            <option value="ALL">All</option>
+            <option value="NORMAL">NORMAL</option>
+            <option value="WARNING">WARNING</option>
+            <option value="CRITICAL">CRITICAL</option>
+          </select>
+        </label>
+        <label>
+          Auto-Refresh:
+          <select id="autoRefreshSelect">
+            <option value="0" selected>Manual</option>
+            <option value="15000">Every 15s</option>
+            <option value="30000">Every 30s</option>
+            <option value="60000">Every 60s</option>
+          </select>
+        </label>
+        <button id="btnRefresh" type="button">Fetch Google Sheets Data</button>
+        <span id="sheetInfo" class="sub"></span>
+      </div>
+
+      <div class="summary-bar" id="statsSummary"></div>
+
+      <div class="charts">
+        <div class="chart-box"><canvas id="vtChart"></canvas></div>
+        <div class="chart-box"><canvas id="tempChart"></canvas></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Current (A)</th>
+              <th>Voltage (V)</th>
+              <th>Temp (&deg;C)</th>
+              <th>Status</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody id="logTableBody">
+            <tr><td colspan="6">Loading data from Google Sheets...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Error Popup Modal -->
+  <div id="errorModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div id="errorModalBox" class="modal-box">
+      <div class="modal-title">
+        <span id="modalTitle">SYSTEM ALERT</span>
+        <span id="modalStateBadge" class="badge status-CRITICAL">CRITICAL</span>
+      </div>
+      <div id="modalBody" class="modal-meta">-</div>
+      <div class="modal-actions">
+        <button id="btnCloseModal" type="button">Dismiss</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Alert Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-box settings">
+      <div class="modal-title">
+        <span id="settingsTitle">Alert Message Settings (Google Sheets)</span>
+      </div>
+      <div class="modal-meta">
+        <label class="field-label">
+          WARNING (Degrade / Overheating Warning)
+          <input id="inputWarnMsg" class="field-input" type="text" />
+        </label>
+        <label class="field-label" style="margin-bottom:6px;">
+          CRITICAL (Neutral Open / Overheating Detected)
+          <input id="inputCritMsg" class="field-input" type="text" />
+        </label>
+        <div id="settingsStatus" class="reason"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCloseSettings" class="secondary" type="button">Cancel</button>
+        <button id="btnSaveAlerts" type="button">Save to Sheets</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const MQTT_WSS_URL = "wss://broker.hivemq.com:8884/mqtt";
+    const MQTT_TOPIC_TELEMETRY = "neutralmon/rig01/telemetry";
+    const MQTT_TOPIC_STATUS    = "neutralmon/rig01/status";
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzJAIEELcyP8MpIgUZeq2Irf2PIzjGdtdHlbw6ax5qYXC95QGoeCVrpfx_DHf57cFgppw/exec";
+    const ALERT_STORAGE_KEY = "neutralmon_alerts_v1";
+
+    const mqttBadge    = document.getElementById("mqttBadge");
+    const nodeBadge    = document.getElementById("nodeBadge");
+    const systemBadge  = document.getElementById("systemBadge");
+    const liveCurrent  = document.getElementById("liveCurrent");
+    const liveVoltage  = document.getElementById("liveVoltage");
+    const liveTemp     = document.getElementById("liveTemp");
+    const liveReason   = document.getElementById("liveReason");
+    const lastUpdate   = document.getElementById("lastUpdate");
+    const btnNotifPerm = document.getElementById("btnNotifPerm");
+
+    const errorModal      = document.getElementById("errorModal");
+    const errorModalBox   = document.getElementById("errorModalBox");
+    const modalTitle      = document.getElementById("modalTitle");
+    const modalStateBadge = document.getElementById("modalStateBadge");
+    const modalBody       = document.getElementById("modalBody");
+    const btnCloseModal   = document.getElementById("btnCloseModal");
+
+    const settingsModal    = document.getElementById("settingsModal");
+    const btnAlertSettings = document.getElementById("btnAlertSettings");
+    const btnCloseSettings = document.getElementById("btnCloseSettings");
+    const btnSaveAlerts    = document.getElementById("btnSaveAlerts");
+    const inputWarnMsg     = document.getElementById("inputWarnMsg");
+    const inputCritMsg     = document.getElementById("inputCritMsg");
+    const settingsStatus   = document.getElementById("settingsStatus");
+
+    let alertMessages = {
+      WARNING: "warning-neutral overheating warning",
+      CRITICAL: "critical-neutral overheating detected"
+    };
+    let lastAlertedState = "NORMAL";
+
+    function getAlertMessage(state) {
+      if (state === "CRITICAL") return alertMessages.CRITICAL;
+      if (state === "WARNING")  return alertMessages.WARNING;
+      return "NORMAL";
+    }
+
+    function applyAlertCache() {
+      try {
+        const cached = localStorage.getItem(ALERT_STORAGE_KEY);
+        if (!cached) return;
+        const parsed = JSON.parse(cached);
+        if (parsed.WARNING)  alertMessages.WARNING  = String(parsed.WARNING).trim();
+        if (parsed.CRITICAL) alertMessages.CRITICAL = String(parsed.CRITICAL).trim();
+      } catch (_) {}
+    }
+
+    async function loadAlertMessages() {
+      applyAlertCache();
+      try {
+        const res = await fetch(`${APPS_SCRIPT_URL}?action=get_alerts`, { method: "GET", redirect: "follow" });
+        const json = await res.json();
+        if (json.status === "ok" && json.alerts) {
+          alertMessages.WARNING  = String(json.alerts.WARNING  || alertMessages.WARNING).trim();
+          alertMessages.CRITICAL = String(json.alerts.CRITICAL || alertMessages.CRITICAL).trim();
+          localStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify(alertMessages));
+        }
+      } catch (err) {
+        console.warn("[ALERTS] Using cached/default messages:", err);
+      }
+    }
+
+    async function saveAlertMessages() {
+      const warnVal = inputWarnMsg.value.trim();
+      const critVal = inputCritMsg.value.trim();
+      if (!warnVal || !critVal) {
+        settingsStatus.textContent = "Both WARNING and CRITICAL messages are required.";
+        return;
+      }
+
+      settingsStatus.textContent = "Saving to Google Sheets...";
+      btnSaveAlerts.disabled = true;
+      try {
+        const res = await fetch(APPS_SCRIPT_URL, {
+          method: "POST",
+          redirect: "follow",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "save_alerts",
+            WARNING: warnVal,
+            CRITICAL: critVal
+          })
+        });
+        const json = await res.json();
+        if (json.status !== "ok") throw new Error(json.message || "Save failed");
+
+        alertMessages = { WARNING: warnVal, CRITICAL: critVal };
+        localStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify(alertMessages));
+        settingsStatus.textContent = "Saved to Google Sheets.";
+        setTimeout(() => settingsModal.classList.remove("open"), 600);
+      } catch (err) {
+        console.error("[ALERTS] Save error:", err);
+        settingsStatus.textContent = "Save error: " + err.message;
+      } finally {
+        btnSaveAlerts.disabled = false;
+      }
+    }
+
+    btnAlertSettings.addEventListener("click", () => {
+      inputWarnMsg.value = alertMessages.WARNING;
+      inputCritMsg.value = alertMessages.CRITICAL;
+      settingsStatus.textContent = "";
+      settingsModal.classList.add("open");
+    });
+    btnCloseSettings.addEventListener("click", () => settingsModal.classList.remove("open"));
+    btnSaveAlerts.addEventListener("click", saveAlertMessages);
+    settingsModal.addEventListener("click", (e) => {
+      if (e.target === settingsModal) settingsModal.classList.remove("open");
+    });
+
+    function updateNotifButtonLabel() {
+      if (!("Notification" in window)) {
+        btnNotifPerm.textContent = "Notifications: Unsupported";
+        btnNotifPerm.disabled = true;
+        return;
+      }
+      if (Notification.permission === "granted") {
+        btnNotifPerm.textContent = "Notifications: Enabled";
+      } else if (Notification.permission === "denied") {
+        btnNotifPerm.textContent = "Notifications: Blocked";
+      } else {
+        btnNotifPerm.textContent = "Enable Notifications";
+      }
+    }
+
+    async function requestNotificationPermission() {
+      if (!("Notification" in window)) return;
+      try {
+        const perm = await Notification.requestPermission();
+        updateNotifButtonLabel();
+      } catch (err) {
+        console.error("[NOTIF] Permission error:", err);
+      }
+    }
+
+    function showErrorModal(state, reason, current, voltage, temp) {
+      const isCrit = state === "CRITICAL";
+      const alertMsg = getAlertMessage(state);
+      errorModalBox.classList.toggle("warn", !isCrit);
+      modalTitle.textContent = alertMsg;
+      modalStateBadge.textContent = state;
+      modalStateBadge.className = "badge status-" + state;
+      modalBody.innerHTML = `
+        <div><strong>Alert:</strong> ${alertMsg}</div>
+        <div><strong>Rig Reason:</strong> ${reason || "-"}</div>
+        <div><strong>Current (I):</strong> ${Number(current ?? 0).toFixed(2)} A</div>
+        <div><strong>Voltage (V):</strong> ${Number(voltage ?? 0).toFixed(2)} V</div>
+        <div><strong>Temperature (T):</strong> ${Number(temp ?? 0).toFixed(1)} &deg;C</div>
+        <div><strong>Time:</strong> ${new Date().toLocaleTimeString()}</div>
+      `;
+      errorModal.classList.add("open");
+    }
+
+    function triggerBrowserNotification(state, reason, current, temp) {
+      if (!("Notification" in window) || Notification.permission !== "granted") return;
+      try {
+        const alertMsg = getAlertMessage(state);
+        const body = `${reason || "-"} | I=${Number(current ?? 0).toFixed(2)}A, T=${Number(temp ?? 0).toFixed(1)}°C`;
+        const n = new Notification(alertMsg, { body, tag: "neutralmon-alert", renotify: true });
+        n.onclick = () => { window.focus(); n.close(); };
+      } catch (err) {
+        console.error("[NOTIF] Send failed:", err);
+      }
+    }
+
+    function handleStateAlertLatch(state, reason, current, voltage, temp) {
+      const normalized = (state === "WARNING" || state === "CRITICAL") ? state : "NORMAL";
+      if (normalized === "NORMAL") {
+        lastAlertedState = "NORMAL";
+        return;
+      }
+      if (lastAlertedState !== normalized) {
+        lastAlertedState = normalized;
+        showErrorModal(normalized, reason, current, voltage, temp);
+        triggerBrowserNotification(normalized, reason, current, temp);
+      }
+    }
+
+    btnCloseModal.addEventListener("click", () => errorModal.classList.remove("open"));
+    errorModal.addEventListener("click", (e) => {
+      if (e.target === errorModal) errorModal.classList.remove("open");
+    });
+    btnNotifPerm.addEventListener("click", requestNotificationPermission);
+    updateNotifButtonLabel();
+
+    const client = mqtt.connect(MQTT_WSS_URL, {
+      clientId: "dash-neutral-" + Math.random().toString(16).slice(2, 8),
+      clean: true,
+      reconnectPeriod: 3000
+    });
+
+    client.on("connect", () => {
+      mqttBadge.textContent = "MQTT: Connected";
+      mqttBadge.style.borderColor = "#22c55e";
+      mqttBadge.style.color = "#4ade80";
+      client.subscribe(MQTT_TOPIC_TELEMETRY);
+      client.subscribe(MQTT_TOPIC_STATUS);
+    });
+
+    client.on("reconnect", () => {
+      mqttBadge.textContent = "MQTT: Reconnecting...";
+      mqttBadge.style.borderColor = "#eab308";
+      mqttBadge.style.color = "#facc15";
+    });
+
+    client.on("error", () => {
+      mqttBadge.textContent = "MQTT: Error";
+      mqttBadge.style.borderColor = "#ef4444";
+      mqttBadge.style.color = "#f87171";
+    });
+
+    client.on("message", (topic, message) => {
+      const rawText = message.toString();
+      if (topic === MQTT_TOPIC_STATUS) {
+        const isOnline = rawText.trim().toLowerCase() === "online";
+        nodeBadge.textContent = isOnline ? "NodeMCU: Online" : "NodeMCU: Offline";
+        nodeBadge.style.borderColor = isOnline ? "#22c55e" : "#ef4444";
+        nodeBadge.style.color = isOnline ? "#4ade80" : "#f87171";
+        return;
+      }
+      if (topic === MQTT_TOPIC_TELEMETRY) {
+        try {
+          const d = JSON.parse(rawText);
+          const st = String(d.status || "NORMAL").toUpperCase();
+          nodeBadge.textContent = "NodeMCU: Online";
+          nodeBadge.style.borderColor = "#22c55e";
+          nodeBadge.style.color = "#4ade80";
+          liveCurrent.textContent = Number(d.current ?? 0).toFixed(2) + " A";
+          liveVoltage.textContent = Number(d.voltage ?? 0).toFixed(2) + " V";
+          liveTemp.textContent    = Number(d.temperature ?? 0).toFixed(1) + " °C";
+          liveReason.textContent  = d.reason || "-";
+          lastUpdate.textContent  = "Last packet: " + new Date().toLocaleTimeString();
+          systemBadge.textContent = "STATE: " + st;
+          systemBadge.className = "badge status-" + st;
+          handleStateAlertLatch(st, d.reason, d.current, d.voltage, d.temperature);
+        } catch (err) {
+          console.error("[MQTT] JSON parse error:", err, rawText);
+        }
+      }
+    });
+
+    let allFetchedRows = [];
+    let vtChart = null;
+    let tempChart = null;
+    let autoRefreshTimer = null;
+
+    function formatShortTimestamp(rawTs) {
+      if (!rawTs) return "-";
+      const str = String(rawTs).trim();
+      const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+      if (isoMatch) return `${isoMatch[3]}/${isoMatch[2]} ${isoMatch[4].slice(0, 5)}`;
+
+      const parsed = new Date(str);
+      if (!Number.isNaN(parsed.getTime())) {
+        const dd = String(parsed.getDate()).padStart(2, "0");
+        const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+        const hh = String(parsed.getHours()).padStart(2, "0");
+        const min = String(parsed.getMinutes()).padStart(2, "0");
+        return `${dd}/${mm} ${hh}:${min}`;
+      }
+      return str.slice(0, 16);
+    }
+
+    function initCharts() {
+      const ctxVT = document.getElementById("vtChart").getContext("2d");
+      const ctxT  = document.getElementById("tempChart").getContext("2d");
+      const isMobile = window.innerWidth <= 600;
+
+      const xScaleCfg = {
+        ticks: {
+          color: "#94a3b8",
+          maxTicksLimit: isMobile ? 3 : 5,
+          maxRotation: 0,
+          autoSkip: true,
+          autoSkipPadding: 18,
+          font: { size: isMobile ? 10 : 11 }
+        }
+      };
+
+      const baseOpts = {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#e2e8f0", boxWidth: 18 } } },
+        scales: { x: xScaleCfg, y: { ticks: { color: "#94a3b8", font: { size: 11 } } } }
+      };
+
+      vtChart = new Chart(ctxVT, {
+        type: "line",
+        data: {
+          labels: [],
+          datasets: [
+            { label: "Voltage (V)", data: [], borderColor: "#38bdf8", tension: 0.25, pointRadius: 1.5 },
+            { label: "Current (A)", data: [], borderColor: "#a78bfa", tension: 0.25, pointRadius: 1.5 }
+          ]
+        },
+        options: baseOpts
+      });
+
+      tempChart = new Chart(ctxT, {
+        type: "line",
+        data: {
+          labels: [],
+          datasets: [{ label: "Temperature (°C)", data: [], borderColor: "#f97316", tension: 0.25, pointRadius: 1.5 }]
+        },
+        options: baseOpts
+      });
+    }
+
+    function renderAnalysis() {
+      const filterVal = document.getElementById("statusFilter").value;
+      const rows = filterVal === "ALL"
+        ? allFetchedRows
+        : allFetchedRows.filter(r => String(r.status).toUpperCase() === filterVal);
+
+      const total = rows.length;
+      const countNormal = rows.filter(r => r.status === "NORMAL").length;
+      const countWarn   = rows.filter(r => r.status === "WARNING").length;
+      const countCrit   = rows.filter(r => r.status === "CRITICAL").length;
+
+      const volts = rows.map(r => Number(r.voltage)).filter(Number.isFinite);
+      const activeVolts = volts.filter(v => v > 0);
+      const temps = rows.map(r => Number(r.temperature)).filter(Number.isFinite);
+
+      const avgVolt = activeVolts.length
+        ? (activeVolts.reduce((a, b) => a + b, 0) / activeVolts.length).toFixed(1) + " V"
+        : "-";
+      const minMaxVolt = activeVolts.length
+        ? `${Math.min(...activeVolts).toFixed(1)} / ${Math.max(...activeVolts).toFixed(1)} V`
+        : "-";
+      const avgMaxTemp = temps.length
+        ? `${(temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1)} / ${Math.max(...temps).toFixed(1)} °C`
+        : "-";
+
+      document.getElementById("statsSummary").innerHTML = `
+        <span>Displayed Records: <strong>${total}</strong></span>
+        <span>NORMAL: <strong>${countNormal}</strong></span>
+        <span>WARNING: <strong>${countWarn}</strong></span>
+        <span>CRITICAL: <strong>${countCrit}</strong></span>
+        <span>Avg V: <strong>${avgVolt}</strong></span>
+        <span>Min/Max V: <strong>${minMaxVolt}</strong></span>
+        <span>Avg/Max T: <strong>${avgMaxTemp}</strong></span>
+      `;
+
+      const labels = rows.map(r => formatShortTimestamp(r.timestamp));
+      vtChart.data.labels = labels;
+      vtChart.data.datasets[0].data = rows.map(r => r.voltage);
+      vtChart.data.datasets[1].data = rows.map(r => r.current);
+      vtChart.update();
+
+      tempChart.data.labels = labels;
+      tempChart.data.datasets[0].data = rows.map(r => r.temperature);
+      tempChart.update();
+
+      const tbody = document.getElementById("logTableBody");
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="6">No records match the selected filter.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = [...rows].reverse().map(r => `
+        <tr>
+          <td title="${r.timestamp}">${formatShortTimestamp(r.timestamp)}</td>
+          <td>${Number(r.current).toFixed(2)}</td>
+          <td>${Number(r.voltage).toFixed(2)}</td>
+          <td>${Number(r.temperature).toFixed(1)}</td>
+          <td><span class="badge status-${r.status}">${r.status}</span></td>
+          <td>${r.reason || "-"}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function fetchSheetsData() {
+      const sheetInfo = document.getElementById("sheetInfo");
+      const limit = document.getElementById("limitSelect").value;
+      const url = `${APPS_SCRIPT_URL}?limit=${encodeURIComponent(limit)}`;
+      sheetInfo.textContent = "Fetching data...";
+
+      try {
+        const res = await fetch(url, { method: "GET", redirect: "follow" });
+        const rawText = await res.text();
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = JSON.parse(rawText);
+        if (json.status !== "ok") throw new Error(json.message || "Failed to fetch data");
+
+        if (json.alerts) {
+          alertMessages.WARNING  = String(json.alerts.WARNING  || alertMessages.WARNING).trim();
+          alertMessages.CRITICAL = String(json.alerts.CRITICAL || alertMessages.CRITICAL).trim();
+          localStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify(alertMessages));
+        }
+
+        allFetchedRows = Array.isArray(json.rows) ? json.rows : [];
+        sheetInfo.textContent = `Total in Sheet: ${json.total ?? allFetchedRows.length} rows`;
+        renderAnalysis();
+      } catch (err) {
+        console.error("[SHEETS] Fetch failed:", err);
+        sheetInfo.textContent = "Fetch error: " + err.message;
+      }
+    }
+
+    function setupAutoRefresh() {
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+      const ms = Number(document.getElementById("autoRefreshSelect").value);
+      if (ms > 0) autoRefreshTimer = setInterval(fetchSheetsData, ms);
+    }
+
+    document.getElementById("btnRefresh").addEventListener("click", fetchSheetsData);
+    document.getElementById("limitSelect").addEventListener("change", fetchSheetsData);
+    document.getElementById("statusFilter").addEventListener("change", renderAnalysis);
+    document.getElementById("autoRefreshSelect").addEventListener("change", setupAutoRefresh);
+
+    initCharts();
+    loadAlertMessages();
+    fetchSheetsData();
+  </script>
+</body>
+</html>
